@@ -9,12 +9,15 @@ GISLayerModel::GISLayerModel(GISDocument &doc) : document(doc)
     connect(&doc, &GISDocument::rowsInserted, this, &GISLayerModel::rebuild);
     connect(&doc, &GISDocument::rowsRemoved, this, &GISLayerModel::rebuild);
     connect(&doc, &GISDocument::dataChanged, this, &GISLayerModel::refresh);
+    connect(&doc, &GISDocument::targetsChanged, this, [this] {
+        if (!groups.isEmpty()) emit dataChanged(index(0, 0), index(groups.size()-1, 0));
+    });
     connect(&doc, &GISDocument::styleChanged, this, [this](int layer) {
         for (int i = 0; i < groups.size(); ++i) {
             if (groups[i].layer != layer) continue;
             auto group = index(i, 0);
             emit dataChanged(group, group);
-            emit dataChanged(index(0, 0, group), index(groups[i].count - 1, 0, group));
+            if (groups[i].count) emit dataChanged(index(0, 0, group), index(groups[i].count - 1, 0, group));
         }
     });
     beginResetModel();
@@ -25,10 +28,10 @@ void GISLayerModel::rebuild()
 {
     groups.clear();
     const auto &items = document.items();
-    for (int first = 0; first < document.rowCount();) {
-        const int layer = items[first]->layer();
-        int end = first + 1;
-        while (end < document.rowCount() && items[end]->layer() == layer) ++end;
+    int first = 0;
+    for (int layer : document.layerOrder()) {
+        int end = first;
+        while (end < document.rowCount() && items[end]->layerId() == layer) ++end;
         groups.prepend({layer, first, end - first});
         first = end;
     }
@@ -60,7 +63,7 @@ QModelIndex GISLayerModel::layerIndex(int documentRow) const
 bool GISLayerModel::hasType(const QString &type) const
 {
     for (const auto &g : groups)
-        if (document.items()[g.first]->type() == type) return true;
+        if (g.count && document.items()[g.first]->type() == type) return true;
     return false;
 }
 
@@ -95,19 +98,20 @@ QVariant GISLayerModel::data(const QModelIndex &idx, int role) const
     const bool child = idx.internalId() != 0;
     const Group &g = groups[child ? int(idx.internalId()) - 1 : idx.row()];
     const auto &items = document.items();
-    const auto &f = items[g.first + (child ? idx.row() : 0)];
+    const auto *f = g.count ? items[g.first + (child ? idx.row() : 0)].get() : nullptr;
     if (role == Qt::UserRole + 2) return document.style(g.layer).values();
-    if (role == Qt::UserRole + 3) return f->symbolColor();
+    if (role == Qt::UserRole + 3) return f ? f->symbolColor() : QColor("#2964d9");
     if (role == Qt::UserRole + 1) return g.layer;
     if (role == Qt::UserRole) return child ? f->featureId() : 0;
     if (role == Qt::CheckStateRole) {
+        if (!f) return -1;
         if (!child)
             for (int i = 1; i < g.count; ++i)
                 if (items[g.first + i]->isVisible() != f->isVisible()) return int(Qt::PartiallyChecked);
         return int(f->isVisible() ? Qt::Checked : Qt::Unchecked);
     }
     if (role != Qt::DisplayRole) return {};
-    if (!child) return QString("%1图层  (%2)%3").arg(f->type()).arg(g.count)
+    if (!child) return QString("%1  (%2)%3").arg(document.layerName(g.layer)).arg(g.count)
         .arg(document.style(g.layer).labels ? "  ·  标注" : "");
     return QString("%1 · %2").arg(f->featureId()).arg(f->featureName());
 }
@@ -122,6 +126,7 @@ bool GISLayerModel::setData(const QModelIndex &idx, const QVariant &value, int r
     if (!idx.isValid() || role != Qt::CheckStateRole) return false;
     const bool child = idx.internalId() != 0;
     const Group &g = groups[child ? int(idx.internalId()) - 1 : idx.row()];
+    if (!g.count) return false;
     int first = g.first + (child ? idx.row() : 0);
     document.setVisibility(first, child ? first : first + g.count - 1, value.toInt() == Qt::Checked);
     return true;

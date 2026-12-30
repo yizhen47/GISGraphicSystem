@@ -4,3 +4,14 @@
 /.qtcreator/
 /build/
 /build-*/
+/.vscode/
+__pycache__/
+*.pyc
+# 本地影像、工程和模型不进入源码分发
+/Taibai/
+/model_cache/
+*.photo.json
+*.tif
+*.tiff
+*.glb
+*.gis

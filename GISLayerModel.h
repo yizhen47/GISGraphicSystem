@@ -1,7 +1,7 @@
 #pragma once
 #include "GISDocument.h"
 
-// 树的第一层是几何类型，第二层直接引用文档的连续行。
+// 树的第一层是独立图层，第二层直接引用文档的连续行。
 class GISLayerModel : public QAbstractItemModel
 {
     Q_OBJECT

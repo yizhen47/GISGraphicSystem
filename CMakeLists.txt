@@ -15,8 +15,9 @@ qt_add_qml_module(GISGraphicSystem
     IMPORT_PATH "${CMAKE_CURRENT_SOURCE_DIR}/vendor"
     URI GISGraphicSystem
     VERSION 1.0
-    SOURCES GISFeature.h GISFeature.cpp GISDocument.h GISDocument.cpp GISLayerModel.h GISLayerModel.cpp GISFile.cpp GISView.h GISView.cpp GISEditTools.cpp GISStyle.cpp
-    QML_FILES Main.qml FeatureEditor.qml MapFeedback.qml LayerStyle.qml AttributeTable.qml
+    SOURCES GISFeature.h GISFeature.cpp GISDocument.h GISDocument.cpp GISLayerModel.h GISLayerModel.cpp GISFile.cpp GISGeoJson.cpp GISView.h GISView.cpp GISEditTools.cpp GISStyle.cpp
+        PhotoRaster.h PhotoRaster.cpp PhotoSession.h PhotoSession.cpp PhotoProject.cpp PhotoFit.h PhotoFit.cpp
+    QML_FILES AppMenubar.qml PhotoSurvey.qml PhotoPage.qml PhotoPane.qml Main.qml FeatureEditor.qml MapFeedback.qml LayerStyle.qml AttributeTable.qml
 )
 target_link_libraries(GISGraphicSystem PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Widgets Qt6::Svg)
 if(MSVC)
@@ -24,4 +25,10 @@ if(MSVC)
 endif()
 if(EMSCRIPTEN)
     qt_add_resources(GISGraphicSystem fonts PREFIX "/" FILES NotoSansSC.ttf OFL.txt)
+endif()
+
+if(WIN32)
+    foreach(helper photo_raster.py photo_align.py photo_stereo.py photo_scene.py)
+        configure_file(${helper} ${helper} COPYONLY)
+    endforeach()
 endif()

@@ -11,6 +11,8 @@
 
 using FeatureList = GISDocument::FeatureList;
 
+QString readGeoJson(const QByteArray &, GISDocument::FeatureList &);
+
 // TXT 每行记录一个要素，列之间使用制表符，顶点为成对的 X、Y。
 QByteArray GISDocument::toText() const
 {
@@ -67,21 +69,23 @@ bool GISDocument::fromText(const QByteArray &text)
 {
     FeatureList loaded;
     if (!readText(text, loaded)) return false;
-    replace(std::move(loaded));
+    replace(std::move(loaded), {});
     return true;
 }
 
-void GISDocument::replace(FeatureList loaded, const Styles &newStyles)
+void GISDocument::replace(FeatureList loaded, Layers newLayers)
 {
     beginResetModel();
     history.clear();
     history.setClean();
-    styles = newStyles;
+    const bool changedTarget = layers.targets != newLayers.targets;
+    layers = std::move(newLayers);
     features = std::move(loaded);
     sortFeatures();
     nextId = 1;
     for (const auto &f : features) nextId = std::max(nextId, f->id + 1);
     endResetModel();
+    if (changedTarget) emit targetsChanged();
 }
 
 // CSV 里名称和 WKT 都可能含逗号。带引号的字段以两个双引号表示一个双引号。
@@ -272,6 +276,7 @@ QString GISDocument::appendData(const QString &format, const QByteArray &data)
     FeatureList items;
     QString error;
     if (format == "CSV") error = readCsv(data, items);
+    else if (format == "GeoJSON") error = readGeoJson(data, items);
     else if (format == "SHP") error = readShp(data, items);
     else if (format != "TXT" || !readText(data, items)) error = "请使用本程序保存的 TXT 格式。";
     if (!error.isEmpty()) return error;
@@ -286,6 +291,7 @@ QString GISDocument::appendData(const QString &format, const QByteArray &data)
     }
     int freeId = 1, next = nextId;
     for (auto &f : items) {
+        f->ownerLayer = targetLayer(f->layer());
         if (f->id == 0) {
             while (used.contains(freeId)) ++freeId;
             if (freeId == INT_MAX) return "没有可用的要素 ID。";
@@ -301,42 +307,104 @@ QString GISDocument::appendData(const QString &format, const QByteArray &data)
 // 工程文件在原有 TXT 要素记录外保存显示状态，数据交换格式保持独立。
 QByteArray GISDocument::toProject(const ViewState &state) const
 {
-    QJsonArray hidden;
-    for (const auto &f : features)
+    QJsonArray hidden, featureLayers, properties;
+    for (const auto &f : features) {
         if (!f->visible) hidden.append(f->id);
-    QJsonArray symbols;
-    for (const auto &style : styles) symbols.append(QJsonObject::fromVariantMap(style.values()));
-    QJsonObject project{{"format", "GISGraphicSystem"}, {"version", 1},
+        properties.append(QJsonObject::fromVariantMap(f->properties));
+        featureLayers.append(f->layerId()); // 与 TXT 数据行一一对应
+    }
+    QJsonArray definitions, symbols, order, targets;
+    for (int id = 0; id < layerCount(); ++id) {
+        definitions.append(QJsonObject{{"id", id}, {"name", layerName(id)}, {"geometry", geometry(id)}});
+        symbols.append(QJsonObject::fromVariantMap(style(id).values()));
+    }
+    for (int id : layers.order) order.append(id);
+    for (int id : layers.targets) targets.append(id);
+    QJsonObject project{{"format", "GISGraphicSystem"}, {"version", 2},
                         {"center", QJsonArray{state.center.x(), state.center.y()}},
                         {"zoom", state.zoom}, {"example", state.example},
-                        {"styles", symbols}, {"hidden", hidden}, {"features", QString::fromUtf8(toText())}};
+                        {"layers", definitions}, {"layerOrder", order}, {"targets", targets},
+                        {"properties", properties}, {"featureLayers", featureLayers}, {"styles", symbols},
+                        {"hidden", hidden}, {"features", QString::fromUtf8(toText())}};
     return QJsonDocument(project).toJson();
 }
 
 bool GISDocument::fromProject(const QByteArray &data, ViewState &state)
 {
     const auto project = QJsonDocument::fromJson(data).object();
+    const int version = project["version"].toInt();
     const auto center = project["center"].toArray();
     double zoom = project["zoom"].toDouble();
-    if (project["format"] != "GISGraphicSystem" || project["version"].toInt() != 1
+    if (project["format"] != "GISGraphicSystem" || (version != 1 && version != 2)
         || center.size() != 2 || !center[0].isDouble() || !center[1].isDouble()
         || zoom < 0.0000001 || zoom > 100 || !project["example"].isBool()
         || !project["hidden"].isArray()) return false;
     FeatureList loaded;
     if (!readText(project["features"].toString().toUtf8(), loaded)) return false;
     QSet<int> hidden;
-    for (const auto &id : project["hidden"].toArray()) hidden.insert(id.toInt());
+    for (const auto &value : project["hidden"].toArray()) {
+        const int id = value.toInt();
+        if (id <= 0 || hidden.contains(id)) return false;
+        hidden.insert(id);
+    }
     for (auto &f : loaded) f->visible = !hidden.remove(f->id);
     if (!hidden.isEmpty()) return false;
-    Styles loadedStyles;
-    if (project.contains("styles")) {
+
+    Layers parsed;
+    if (version == 2) {
+        const auto definitions = project["layers"].toArray();
+        const auto order = project["layerOrder"].toArray();
+        const auto targets = project["targets"].toArray();
+        const auto owners = project["featureLayers"].toArray();
+        const auto extras = project["properties"].toArray();
+        if (project.contains("properties") && (!project["properties"].isArray() || extras.size() != owners.size())) return false;
+        if (definitions.size() < 3 || order.size() != definitions.size() || targets.size() != 3
+            || !project["featureLayers"].isArray() || size_t(owners.size()) != loaded.size()) return false;
+        parsed.byId.clear();
+        parsed.order.clear();
+        QSet<QString> names;
+        QSet<int> seen;
+        for (int i = 0; i < definitions.size(); ++i) {
+            const auto entry = definitions[i].toObject();
+            const int type = entry["geometry"].toInt(-1);
+            const QString name = entry["name"].toString().trimmed();
+            if (entry["id"].toInt(-1) != i || type < 0 || type > 2 || (i < 3 && type != i)
+                || name.isEmpty() || names.contains(name)) return false;
+            names.insert(name);
+            parsed.byId.append(Layer{name, type, {}});
+            const int id = order[i].toInt(-1);
+            if (id < 0 || id >= definitions.size() || seen.contains(id)) return false;
+            seen.insert(id);
+            parsed.order.append(id);
+        }
+        auto matches = [&](int id, int type) {
+            return id >= 0 && id < parsed.byId.size() && parsed.byId[id].geometry == type;
+        };
+        for (int type = 0; type < 3; ++type) {
+            const int id = targets[type].toInt(-1);
+            if (!matches(id, type)) return false;
+            parsed.targets[type] = id;
+        }
+        for (int i = 0; i < owners.size(); ++i) {
+            const int id = owners[i].toInt(-1);
+            if (!matches(id, loaded[i]->layer())) return false;
+            loaded[i]->ownerLayer = id;
+            if (!extras.isEmpty()) {
+                if (!extras[i].isObject()) return false;
+                loaded[i]->properties = extras[i].toObject().toVariantMap();
+            }
+        }
+    }
+    if (version == 2 || project.contains("styles")) {
         const auto symbols = project["styles"].toArray();
-        if (symbols.size() != 3) return false;
-        for (int layer = 0; layer < 3; ++layer)
-            if (!GISLayerStyle::parse(symbols[layer].toObject().toVariantMap(), layer, loadedStyles[layer])) return false;
+        if (symbols.size() != parsed.byId.size()) return false;
+        for (int id = 0; id < symbols.size(); ++id) {
+            auto &layer = parsed.byId[id];
+            if (!GISLayerStyle::parse(symbols[id].toObject().toVariantMap(), layer.geometry, layer.style)) return false;
+        }
     }
     // 校验全部通过后再替换，读错时保留旧文档和视图。
     state = {{center[0].toDouble(), center[1].toDouble()}, zoom, project["example"].toBool()};
-    replace(std::move(loaded), loadedStyles);
+    replace(std::move(loaded), std::move(parsed));
     return true;
 }

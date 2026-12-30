@@ -34,7 +34,7 @@ void GISView::selectBox(QPointF start, QPointF end, bool toggle)
     for (auto it = document.items().rbegin(); it != document.items().rend(); ++it) {
         auto *f = it->get();
         if (!f->isVisible()) continue;
-        if (click ? !f->IsClicked(end - origin(), document.style(f->layer())) : !f->intersectsBox(box)) continue;
+        if (click ? !f->IsClicked(end - origin(), document.style(f->layerId())) : !f->intersectsBox(box)) continue;
         if (!matches.remove(f)) matches.insert(f);
         if (click) break;
     }

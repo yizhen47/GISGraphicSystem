@@ -95,15 +95,17 @@ bool GISAttributeFilter::filterAcceptsRow(int row, const QModelIndex &) const
 {
     const auto &f = document.items()[row];
     if (layer == -2 && !f->isSelected()) return false;
-    if (layer >= 0 && layer != f->layer()) return false;
+    if (layer >= 0 && layer != f->layerId()) return false;
     if (visibility && f->isVisible() != (visibility == 1)) return false;
     if (!search.isEmpty() && !QString::number(f->featureId()).contains(search)
-        && !f->featureName().contains(search, Qt::CaseInsensitive)) return false;
+        && !f->featureName().contains(search, Qt::CaseInsensitive)
+        && !document.layerName(f->layerId()).contains(search, Qt::CaseInsensitive)
+        && !document.data(document.index(row, 9)).toString().contains(search, Qt::CaseInsensitive)) return false;
     if (field >= 0) {
         const auto value = metric(*f, field);
         if (!value || *value < lower || *value > upper) return false;
     }
-    return !hit || (f->isVisible() && f->IsClicked(*hit, document.style(f->layer())));
+    return !hit || (f->isVisible() && f->IsClicked(*hit, document.style(f->layerId())));
 }
 
 void GISView::filterRows(QString search, int visibility, int column, QString minimum, QString maximum)
@@ -116,7 +118,7 @@ void GISView::sortRows(int column, bool descending)
     table.sort(column, descending ? Qt::DescendingOrder : Qt::AscendingOrder);
 }
 
-void GISView::selectResults()
+void GISView::selectResults(int mode)
 {
     // 先固定代理行对应的对象，再改变显隐；否则「仅隐藏」会在遍历中缩短。
     GISDocument::Selection results;
@@ -124,11 +126,21 @@ void GISView::selectResults()
         const int row = table.mapToSource(table.index(i, 0)).row();
         results.insert(document.items()[row].get());
     }
-    if (results.isEmpty()) return;
+    if (results.isEmpty() && mode != 3) return;
+    // 切换到选择工具会清空 marked，先合并选择集。
+    switch (mode) {
+    case 0: break;
+    case 1: results.unite(marked); break;
+    case 2: results = marked - results; break;
+    case 3: results.intersect(marked); break;
+    default: return;
+    }
     setTool("选择");
-    for (int row = 0; row < document.rowCount(); ++row) {
-        auto *f = document.items()[row].get();
-        if (results.contains(f) && !f->isVisible()) document.setVisibility(row, row, true);
+    if (mode == 0 || mode == 1) {
+        for (int row = 0; row < document.rowCount(); ++row) {
+            auto *f = document.items()[row].get();
+            if (results.contains(f) && !f->isVisible()) document.setVisibility(row, row, true);
+        }
     }
     setSelection(std::move(results));
     zoomSelected();
@@ -137,6 +149,7 @@ void GISView::selectResults()
 GISView::GISView()
 {
     navigation.setUndoLimit(50);
+    connect(&document, &GISDocument::targetsChanged, this, &GISView::layersChanged);
     connect(&document, &GISDocument::modifiedChanged, this, &GISView::modifiedChanged);
     connect(&document, &GISDocument::styleChanged, this, [this] { update(); emit changed(); });
     connect(this, &GISView::viewChanged, this, &GISView::clearSnap);
@@ -213,6 +226,25 @@ void GISView::zoomAt(double factor, QPointF anchor, bool wheel)
     navigate(fixed + (center - fixed) * (magnification / zoom), zoom, wheel ? Wheel : Single);
 }
 
+void GISView::zoomBox(QPointF start, QPointF end, bool out)
+{
+    if (width() <= 0 || height() <= 0) return;
+    const QRectF box = QRectF(start, end).normalized().intersected(boundingRect());
+    if (box.width() < 4 || box.height() < 4) {
+        zoomAt(out ? 0.5 : 2.0, end);
+        return;
+    }
+    // 保持地图纵横比。缩小时把原视图按框中心和长边比例定位。
+    const double ratio = std::max(box.width() / width(), box.height() / height());
+    const QPointF target = coordinates(box.center());
+    if (out) {
+        const double zoom = std::max(0.0000001, magnification * ratio);
+        navigate(center + (center - target) * (magnification / zoom), zoom);
+    } else {
+        navigate(target, magnification / ratio);
+    }
+}
+
 void GISView::refreshZoom()
 {
     for (const auto &f : document.items()) f->setZoom(magnification);
@@ -225,13 +257,36 @@ void GISView::fullExtent()
     zoomLayer(-1);
 }
 
+QString GISView::saveLayer(int id, QString name, int geometry)
+{
+    if (!draft.isEmpty()) return "请先结束绘制。";
+    const auto error = id < 0 ? document.createLayer(name, geometry) : document.renameLayer(id, name);
+    if (error.isEmpty()) { update(); emit changed(); }
+    return error;
+}
+
+void GISView::moveLayer(int id, int toIndex)
+{
+    if (!draft.isEmpty() || id < 0 || id >= document.layerCount() || toIndex < 0 || toIndex >= document.layerCount()) return;
+    document.moveLayer(id, toIndex);
+    update();
+    emit changed();
+}
+
+void GISView::targetLayer(int id)
+{
+    if (!draft.isEmpty() || id < 0 || id >= document.layerCount()) return;
+    document.setTargetLayer(id);
+    emit changed();
+}
+
 void GISView::zoomLayer(int layer)
 {
     QPolygonF points;
     for (const auto &f : document.items())
-        if (f->isVisible() && (layer < 0 || layer == f->layer())) points += f->points();
+        if (layer < 0 ? f->isVisible() : layer == f->layerId()) points += f->points();
     if (points.isEmpty()) {
-        if (layer >= 0) emit message("该图层没有可见要素，请先勾选图层。");
+        if (layer >= 0) emit message("该图层没有要素。");
         return;
     }
     fitExtent(points);
@@ -275,7 +330,7 @@ void GISView::paint(QPainter *painter)
     painter->translate(origin());
     for (const auto &feature : document.items())
         if (feature->isVisible())
-            feature->Draw(painter, document.style(feature->layer()));
+            feature->Draw(painter, document.style(feature->layerId()));
     drawLabels(painter);
 
     // 先画完所有要素，再画选中要素的顶点，避免被上层要素遮挡。
@@ -293,7 +348,7 @@ void GISView::paint(QPainter *painter)
         for (const auto &f : document.items()) {
             if (!f->isVisible() || (f->featureId() != queryFirst && f->featureId() != querySecond)) continue;
             const auto pixels = f->screenVertices();
-            if (f->type() == "点") painter->drawEllipse(pixels.first(), qMax(14, document.style(2).size + 6), qMax(14, document.style(2).size + 6));
+            if (f->type() == "点") painter->drawEllipse(pixels.first(), qMax(14, document.style(f->layerId()).size + 6), qMax(14, document.style(f->layerId()).size + 6));
             else painter->drawPolyline(pixels);
         }
     }
@@ -340,6 +395,7 @@ QString GISView::status() const
         if (!measured.isEmpty()) return mode + "完成    单击开始下一次，Esc 退出";
         return mode + "    逐点单击，双击或右键完成，Backspace 退回";
     }
+    if (mode == "拉框放大" || mode == "拉框缩小") return mode + "    单击或拖框缩放，右键或 Esc 返回选择";
     if (mode == "框选") return QString("框选    已选 %1 个    拖框选取相交要素，Shift 切换选中").arg(selectionCount());
     if (selectionCount() > 1 && mode == "顶点") return "编辑顶点    请单击选择一条线或一个面";
     if (marked.size() > 1) return QString("已选 %1 个要素    使用移动工具整体拖动，Esc 清除选择").arg(selectionCount());
@@ -415,7 +471,7 @@ void GISView::selectAt(QPointF screen, bool rightButton)
     }
     // 后绘制的要素位于上方，先判断它是否被点中。
     for (auto it = document.items().rbegin(); it != document.items().rend(); ++it) {
-        if ((*it)->isVisible() && (*it)->IsClicked(local, document.style((*it)->layer()))) {
+        if ((*it)->isVisible() && (*it)->IsClicked(local, document.style((*it)->layerId()))) {
             if (!marked.contains(it->get()) || mode == "顶点") select(it->get());
             if (!rightButton && mode != "顶点") beginDrag();
             return;
@@ -513,8 +569,10 @@ void GISView::setTool(QString kind)
     draft.clear();
     measured.clear();
     draftHistory.clear();
+    const bool zooming = kind == "拉框放大" || kind == "拉框缩小";
+    const bool leavingZoom = (mode == "拉框放大" || mode == "拉框缩小") && kind == "选择";
     mode = kind;
-    if (kind == "移动" || kind == "框选" || (kind == "顶点" && selected)) setSelection(marked);
+    if (zooming || leavingZoom || kind == "移动" || kind == "框选" || (kind == "顶点" && selected)) setSelection(marked);
     else select(nullptr);
 }
 
@@ -626,9 +684,10 @@ QVariantMap GISView::attributes() const
         return {};
     GeoCoord p = selected->points().first();
     // 按指导书 5.1 的示例公式演示换算，不用于实际测量。
-    QVariantMap values = {{"id", selected->featureId()}, {"name", selected->featureName()}, {"color", selected->symbolColor().name()},
+    QVariantMap values = {{"layerName", document.layerName(selected->layerId())}, {"id", selected->featureId()}, {"name", selected->featureName()}, {"color", selected->symbolColor().name()},
             {"type", selected->type()}, {"x", p.x()}, {"y", p.y()},
             {"lon", 116 + p.x() / 100000}, {"lat", 39 + p.y() / 100000}};
+    values["fields"] = document.data(document.index(selectedRow(), 9));
     if (selected->type() != "点") values["length"] = selected->length();
     if (selected->type() == "面") values["area"] = GISPolygon::area(selected->points());
     return values;
@@ -643,6 +702,36 @@ QString GISView::editFeature(int id, QString name, QString color, double lon, do
         emit changed();
     }
     return error;
+}
+
+QStringList GISView::fieldNames() const
+{
+    QSet<QString> keys;
+    for (const auto *f : marked)
+        for (auto it = f->properties.cbegin(); it != f->properties.cend(); ++it) keys.insert(it.key());
+    auto names = keys.values();
+    names.sort();
+    return names;
+}
+
+QString GISView::editField(QString key, int type, QString text)
+{
+    // GeoJSON 字段名按原文匹配，首尾空格也可能用于区分字段。
+    if (marked.isEmpty()) return "请先选择要素。";
+    if (key.trimmed().isEmpty() || key == "id" || key == "name" || key == "color") return "请填写字段名，id、name、color 为保留字段。";
+    QVariant value;
+    if (type == 0) value = text;
+    else if (type == 1) {
+        bool ok = false;
+        const double number = text.toDouble(&ok);
+        if (!ok || !qIsFinite(number)) return "请输入有效数值。";
+        value = number;
+    } else if (type == 2 || type == 3) value = type == 2;
+    else if (type != 4) return "无效字段类型。";
+    endDrag(true);
+    document.setField(marked, key, value);
+    emit changed();
+    return {};
 }
 
 QVariantList GISView::query() const
@@ -759,9 +848,20 @@ void GISView::exportCsv(QString type)
     saveContent(*this, document.toCsv(type), type + "图层.csv");
 }
 
+QByteArray writeGeoJson(const GISDocument &, int layerId, QString &error);
+
+void GISView::exportGeoJson(int id)
+{
+    if (id < 0 || id >= document.layerCount()) return;
+    QString error;
+    const auto data = writeGeoJson(document, id, error);
+    if (!error.isEmpty()) { emit message(error); return; }
+    saveContent(*this, data, "Layer-" + QString::number(id) + ".geojson");
+}
+
 void GISView::addData(QString format)
 {
-    const QString filter = format + " (*." + format.toLower() + ")";
+    const QString filter = format == "GeoJSON" ? "GeoJSON (*.geojson *.json)" : format + " (*." + format.toLower() + ")";
     QPointer<GISView> view(this);
     QFileDialog::getOpenFileContent(filter, [view, format](const QString &file, const QByteArray &data) {
         if (!view || file.isEmpty()) return;

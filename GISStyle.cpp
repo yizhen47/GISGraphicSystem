@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QPainterPath>
 #include <QRegion>
+#include <algorithm>
 
 QVariantMap GISLayerStyle::values() const
 {
@@ -36,13 +37,13 @@ bool GISLayerStyle::parse(const QVariantMap &values, int layer, GISLayerStyle &r
 
 QVariantMap GISView::layerStyle(int layer) const
 {
-    return layer < 0 || layer > 2 ? QVariantMap{} : document.style(layer).values();
+    return layer < 0 || layer >= document.layerCount() ? QVariantMap{} : document.style(layer).values();
 }
 
 bool GISView::applyStyle(int layer, const QVariantMap &values)
 {
     GISLayerStyle style;
-    if (!GISLayerStyle::parse(values, layer, style)) return false;
+    if (layer < 0 || layer >= document.layerCount() || !GISLayerStyle::parse(values, document.geometry(layer), style)) return false;
     document.changeStyle(layer, style);
     return true;
 }
@@ -68,20 +69,21 @@ void GISSymbolPreview::paint(QPainter *painter)
 
 void GISView::drawLabels(QPainter *painter) const
 {
-    if (!document.style(0).labels && !document.style(1).labels && !document.style(2).labels) return;
+    const auto order = document.layerOrder();
+    if (std::none_of(order.begin(), order.end(), [this](int id) { return document.style(id).labels; })) return;
     painter->save();
     const QRectF viewport = boundingRect().translated(-origin());
     QRegion occupied;
     // 从上层开始排字，给点符号留出空间，优先排布点名再排线名、面名。
     for (const auto &f : document.items()) {
         if (!f->isVisible() || f->layer() != 2) continue;
-        const int radius = document.style(2).size ? document.style(2).size : 8;
+        const int radius = document.style(f->layerId()).size ? document.style(f->layerId()).size : 8;
         const QPointF p = f->GeoToScreen(f->points().first());
         if (viewport.contains(p)) occupied += QRectF(p.x() - radius, p.y() - radius, 2 * radius, 2 * radius).toAlignedRect();
     }
     for (auto it = document.items().rbegin(); it != document.items().rend(); ++it) {
         const auto &f = **it;
-        const auto &style = document.style(f.layer());
+        const auto &style = document.style(f.layerId());
         if (!style.labels || !style.opacity || !f.isVisible() || f.featureName().isEmpty()) continue;
         const auto pixels = f.screenVertices();
         const auto bounds = pixels.boundingRect();

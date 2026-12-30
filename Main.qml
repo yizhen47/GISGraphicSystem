@@ -16,7 +16,7 @@ QSkinWindow {
     readonly property alias mapCanvas: mapView
     property bool showLayers: true
     readonly property bool docked: !compact && showLayers
-    readonly property bool editingText: editor.opened || styleDialog.opened || tableDialog.opened || exchange.opened || result.opened || drawer.opened || menus.opened || context.opened || layerMenu.opened || replaceDialog.opened || deleteDialog.opened
+    readonly property bool editingText: photos.visible || layerDialog.opened || fieldDialog.opened || geoExport.opened || editor.opened || styleDialog.opened || tableDialog.opened || exchange.opened || result.opened || drawer.opened || menus.opened || context.opened || layerMenu.opened || replaceDialog.opened || deleteDialog.opened
     readonly property string icons: "qrc:/qt/qml/Lucide/"
     Component.onCompleted: {
         // Arco 默认的微软雅黑仅在 Windows 上可用。其他端使用应用字体。
@@ -53,7 +53,7 @@ QSkinWindow {
         else mapView.newProject(action === "示例")
         mapView.forceActiveFocus()
     }
-    readonly property bool pendingEdits: !!mapView.modified || (!mapView.measuring && mapView.vertexCount > 0)
+    readonly property bool pendingEdits: photos.dirty || !!mapView.modified || (!mapView.measuring && mapView.vertexCount > 0)
     property bool discardOnClose: false
     onClosing: event => {
         if (discardOnClose || !pendingEdits) return
@@ -62,7 +62,7 @@ QSkinWindow {
         replaceDialog.open()
     }
     function requestProject(action) {
-        if (!pendingEdits && mapView.empty) project(action)
+        if (!mapView.modified && !mapView.vertexCount && mapView.empty) project(action)
         else {
             replaceDialog.action = action
             replaceDialog.open()
@@ -85,6 +85,7 @@ QSkinWindow {
     }
     readonly property bool single: mapView.selectionCount === 1
     readonly property bool drawing: mapView.measuring || ["点", "线段", "线", "面"].includes(mapView.tool)
+    readonly property bool zooming: mapView.tool === "拉框放大" || mapView.tool === "拉框缩小"
     readonly property bool picking: ["选择", "移动", "顶点"].includes(mapView.tool)
     readonly property bool canInspect: !mapView.empty && !mapView.vertexCount
     readonly property bool sketch: mapView.measuring || mapView.tool === "线" || mapView.tool === "面"
@@ -114,7 +115,16 @@ QSkinWindow {
     Shortcut { sequence: "Return"; enabled: !window.editingText && window.sketch; onActivated: mapView.finish() }
     Shortcut { sequence: "Backspace"; enabled: !window.editingText && mapView.vertexCount > 0; onActivated: mapView.undoVertex() }
 
+    PhotoPage {
+        id: photos
+        enabled: !replaceDialog.opened
+        anchors.fill: parent
+        z: 5
+        visible: false
+        onBack: { visible = false; mapView.forceActiveFocus() }
+    }
     QSkinLayout {
+        visible: !photos.visible
         anchors.fill: parent
         siderWidth: 0
         headerPadding: 0
@@ -132,33 +142,8 @@ QSkinWindow {
                 Image { visible: window.width >= 410; source: window.icons + "map.svg"; sourceSize: Qt.size(22, 22); Layout.leftMargin: Theme.space.sm }
                 Heading { visible: window.width >= 410; level: 4; text: window.compact ? "GIS" : "GIS 图形交互系统" }
                 QSkinDivider { visible: window.width >= 410; orientation: "vertical"; fill: false }
-                QSkinMenubar {
+                AppMenubar {
                     id: menus
-                    property Repeater titles
-                    Component.onCompleted: {
-                        for (const row of children) {
-                            if (!(row instanceof QSkinRow)) continue
-                            for (const item of row.data) {
-                                if (!(item instanceof Repeater)) continue
-                                titles = item
-                                for (let i = 0; i < titles.count; ++i) {
-                                    const button = titles.itemAt(i)
-                                    button.variant = "text"
-                                    // 只由 activeIndex 控制高亮，避免按钮自行切换并覆盖 checked 绑定。
-                                    button.checkable = false
-                                }
-                            }
-                        }
-                    }
-                    property int lastMenu: 0
-                    onActiveIndexChanged: {
-                        if (activeIndex >= 0) lastMenu = activeIndex
-                        // 弹出菜单接管鼠标时，标题可能收不到退出事件。
-                        if (titles) {
-                            for (let i = 0; i < titles.count; ++i)
-                                titles.itemAt(i).hovered = false
-                        }
-                    }
                     // 每项直接绑定与按钮、快捷键相同的命令，调整菜单顺序不会改变行为。
                     model: [
                         {text: "文件", items: [
@@ -169,6 +154,7 @@ QSkinWindow {
                             {text: "导出 CSV（WKT）…", enabled: !mapView.empty, run: () => window.dataDialog(true)},
                             {text: "打开 TXT（替换）", run: () => window.requestProject("打开")},
                             {text: "另存为 TXT…", run: () => mapView.save()}, "separator",
+                            {text: "摄影测量…", run: () => photos.visible = true},
                             {text: "打开指导书示例", run: () => window.requestProject("示例")}]},
                         {text: "编辑", items: [
                             {text: "撤销    Ctrl+Z", enabled: mapView.canUndo, run: () => mapView.undo()},
@@ -177,12 +163,15 @@ QSkinWindow {
                             {text: "矩形选择    B", run: () => window.choose("框选")},
                             {text: "移动要素", run: () => window.choose("移动")},
                             {text: "编辑顶点    V", run: () => window.choose("顶点")},
+                            {text: "编辑自定义属性…", enabled: mapView.hasSelection, run: () => fieldDialog.showFields()},
                             {text: "要素属性", enabled: window.single, run: () => editor.edit()},
                             {text: "删除选中要素    Del", danger: true, enabled: mapView.hasSelection, run: () => window.deleteSelection()}]},
                         {text: "视图", items: [
                             {text: window.docked ? "隐藏图层面板" : "显示图层面板", run: () => window.toggleLayers()},
                             {text: "属性表", enabled: window.canInspect, run: () => tableDialog.showRows()}, "separator",
                             {text: "平移", run: () => window.choose("平移")},
+                            {text: "拉框放大", enabled: !mapView.vertexCount, run: () => window.choose("拉框放大")},
+                            {text: "拉框缩小", enabled: !mapView.vertexCount, run: () => window.choose("拉框缩小")},
                             {text: "放大", run: () => window.zoom(1.25)},
                             {text: "缩小", run: () => window.zoom(0.8)},
                             {text: "显示全部要素", run: () => mapView.fullExtent()},
@@ -202,10 +191,6 @@ QSkinWindow {
                             {text: "测量面积    A", run: () => window.choose("测面")},
                             {text: "空间查询", enabled: window.canInspect, run: () => window.query()}]}
                     ]
-                    onTriggered: (menu, item) => {
-                        const command = model[menu < 0 ? lastMenu : menu].items[item]
-                        if (command && command.run) command.run()
-                    }
                 }
                 Spacer {}
                 QSkinButton {
@@ -214,6 +199,7 @@ QSkinWindow {
                     checked: mapView.snapping; variant: checked ? "primary" : "default"
                     onClicked: mapView.snapping = !mapView.snapping
                 }
+                QSkinButton { visible: !window.compact; text: "摄影测量"; size: "sm"; variant: "text"; onClicked: photos.visible = true }
                 QSkinTag { visible: !window.compact; text: mapView.example ? "指导书示例 · 随机创建" : mapView.tool === "线" ? "折线" : mapView.tool; variant: "primary"; Layout.rightMargin: Theme.space.sm }
             }
             QSkinDivider {}
@@ -352,7 +338,7 @@ QSkinWindow {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
                     hoverEnabled: true
-                    cursorShape: window.drawing || mapView.tool === "框选" || mapView.tool === "顶点" || mapView.tool === "识别" ? Qt.CrossCursor
+                    cursorShape: window.zooming || window.drawing || mapView.tool === "框选" || mapView.tool === "顶点" || mapView.tool === "识别" ? Qt.CrossCursor
                                  : mapView.tool === "移动" ? Qt.SizeAllCursor
                                  : mapView.tool === "平移" ? Qt.OpenHandCursor : Qt.ArrowCursor
                     property point previous
@@ -369,7 +355,7 @@ QSkinWindow {
                             && (mapView.tool === "线段" || (mapView.tool === "线" && mouse.source === Qt.MouseEventNotSynthesized))
                         if (mouse.button === Qt.MiddleButton) return
                         toggleBox = !!(mouse.modifiers & Qt.ShiftModifier)
-                        boxing = mouse.button === Qt.LeftButton && (mapView.tool === "框选" || (mapView.tool === "选择" && toggleBox))
+                        boxing = mouse.button === Qt.LeftButton && (window.zooming || mapView.tool === "框选" || (mapView.tool === "选择" && toggleBox))
                         if (boxing) return
                         if (window.drawing && mouse.button === Qt.LeftButton) mapView.addVertex(previous, !!(mouse.modifiers & Qt.AltModifier))
                         else if (window.picking) mapView.selectAt(previous, mouse.button === Qt.RightButton)
@@ -380,7 +366,8 @@ QSkinWindow {
                         const p = Qt.point(mouse.x, mouse.y)
                         if (boxing) {
                             boxing = false
-                            mapView.selectBox(previous, p, toggleBox)
+                            if (window.zooming) mapView.zoomBox(previous, p, mapView.tool === "拉框缩小")
+                            else mapView.selectBox(previous, p, toggleBox)
                         } else if (window.picking) mapView.endDrag(false)
                         else if (straightLine && mapView.vertexCount === 1 && Math.hypot(p.x-previous.x,p.y-previous.y) > 6) {
                             mapView.addVertex(p, !!(mouse.modifiers & Qt.AltModifier))
@@ -396,7 +383,7 @@ QSkinWindow {
                         if (mouse.button !== Qt.RightButton) return
                         if (mapView.tool === "线段" && mapView.vertexCount) window.choose("线段")
                         else if (window.sketch && mapView.vertexCount) mapView.finish()
-                        else if (window.drawing || mapView.tool === "平移" || mapView.tool === "识别") window.choose("选择")
+                        else if (window.zooming || window.drawing || mapView.tool === "平移" || mapView.tool === "识别") window.choose("选择")
                         else if (mapView.hasSelection) context.openAt(mouse.x, mouse.y)
                         else if (mapView.tool === "框选") window.choose("选择")
                     }
@@ -508,22 +495,108 @@ QSkinWindow {
         ]
     }
 
+    QSkinDialog {
+        id: fieldDialog
+        title: "自定义属性 · 已选 " + mapView.selectionCount + " 个要素"
+        panelWidth: Math.min(420, window.width - 24)
+        function showFields() {
+            fieldName.text = ""
+            fieldValue.text = ""
+            fieldKind.currentIndex = 0
+            fieldError.text = ""
+            existing.model = ["新建字段"].concat(Array.from(mapView.fieldNames()))
+            existing.currentIndex = 0
+            open()
+        }
+        QSkinSelect {
+            id: existing; Layout.fillWidth: true
+            onCurrentIndexChanged: if (currentIndex >= 0) fieldName.text = currentIndex ? model[currentIndex] : ""
+        }
+        QSkinInput { id: fieldName; placeholderText: "字段名，如 管径"; Layout.fillWidth: true }
+        QSkinSelect { id: fieldKind; Layout.fillWidth: true; model: ["文本", "数值", "布尔 · 真", "布尔 · 假", "删除字段"]; currentIndex: 0 }
+        QSkinInput { id: fieldValue; visible: fieldKind.currentIndex < 2; Layout.fillWidth: true; placeholderText: "输入新的属性值" }
+        Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; text: fieldKind.currentIndex === 4 ? "将从全部选中要素移除此字段，可撤销。" : "同名属性将被覆盖。可用 Ctrl+Z 整批撤销。" }
+        Body { id: fieldError; visible: !!text; Layout.fillWidth: true; wrapMode: Text.Wrap }
+        footer: RowLayout {
+            QSkinButton { text: "取消"; onClicked: fieldDialog.close() }
+            QSkinButton {
+                variant: "primary"; text: fieldKind.currentIndex === 4 ? "删除字段" : "应用"
+                enabled: !!fieldName.text.trim()
+                onClicked: {
+                    fieldError.text = mapView.editField(fieldName.text, fieldKind.currentIndex, fieldValue.text)
+                    if (!fieldError.text) fieldDialog.close()
+                }
+            }
+        }
+    }
+    QSkinDialog {
+        id: layerDialog
+        property int layerId: -1
+        title: layerId < 0 ? "新建图层" : "重命名图层"
+        panelWidth: Math.min(380, window.width - 24)
+        function show(id) {
+            layerId = id
+            layerInput.text = id < 0 ? "" : mapView.layerName(id)
+            layerType.currentIndex = id < 0 ? 2 : mapView.layerGeometry(id)
+            layerWarning.text = ""
+            open()
+            layerInput.forceActiveFocus()
+        }
+        QSkinLabel { text: "图层名称" }
+        QSkinInput { id: layerInput; Layout.fillWidth: true }
+        QSkinLabel { text: "几何类型"; visible: layerDialog.layerId < 0 }
+        QSkinSelect { id: layerType; model: ["面", "线", "点"]; Layout.fillWidth: true; visible: layerDialog.layerId < 0 }
+        Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; visible: layerDialog.layerId < 0; text: "创建后，同类型的绘制和数据导入将使用这个图层。" }
+        Body { id: layerWarning; visible: !!text; Layout.fillWidth: true; wrapMode: Text.Wrap }
+        footer: RowLayout {
+            QSkinButton { text: "取消"; onClicked: layerDialog.close() }
+            QSkinButton {
+                variant: "primary"; text: layerDialog.layerId < 0 ? "创建" : "保存"
+                enabled: !!layerInput.text.trim()
+                onClicked: {
+                    layerWarning.text = mapView.saveLayer(layerDialog.layerId, layerInput.text.trim(), layerType.currentIndex)
+                    if (!layerWarning.text) layerDialog.close()
+                }
+            }
+        }
+    }
+    QSkinAlertDialog {
+        id: geoExport
+        title: "导出 GeoJSON"
+        description: "导出本层所有要素（含隐藏）。按指导书的示例公式换算经纬度，未进行真实投影转换。请勿用于测量交付。"
+        panelWidth: Math.min(410, window.width - 24)
+        confirmText: "导出"
+        onConfirmed: mapView.exportGeoJson(layerMenu.layerNumber)
+    }
     QSkinMenu {
         id: layerMenu
         property int layerNumber: -1
         property color sample
-        model: ["缩放至图层", {text: "打开属性表", enabled: window.canInspect}, "符号与标注…"]
+        property bool hasData: false
+        readonly property int position: mapView.layerOrder.indexOf(layerNumber)
+        readonly property bool editable: !mapView.vertexCount
+        model: [{text: "缩放至图层", enabled: hasData}, {text: "打开属性表", enabled: hasData && editable}, "符号与标注…",
+                {text: mapView.targets.includes(layerNumber) ? "当前绘制目标" : "设为绘制目标", enabled: editable && !mapView.targets.includes(layerNumber)},
+                {text: "重命名…", enabled: editable},
+                {text: "上移一层", enabled: editable && position < mapView.layerOrder.length - 1},
+                {text: "下移一层", enabled: editable && position > 0},
+                {text: "导出 GeoJSON…", enabled: hasData}]
         function showLayer(node, x, y) {
+            hasData = node.visibilityState >= 0
             layerNumber = node.layerNumber
             sample = node.sourceColor
             const pos = node.mapToItem(window.contentItem, x, y)
-            openAt(Math.min(pos.x, window.width - panelWidth - 8), Math.min(pos.y, window.height - 122))
+            openAt(Math.min(pos.x, window.width - panelWidth - 8), Math.max(4, Math.min(pos.y, window.height - itemHeight * model.length - 20)))
         }
         onTriggered: index => {
             if (drawer.opened) drawer.close()
             if (index === 0) mapView.zoomLayer(layerNumber)
             else if (index === 1) tableDialog.showRows(layerNumber)
             else if (index === 2) styleDialog.showLayer(layerNumber, sample)
+            else if (index === 3) mapView.targetLayer(layerNumber)
+            else if (index === 4) layerDialog.show(layerNumber)
+            else if (index === 5 || index === 6) mapView.moveLayer(layerNumber, position + (index === 5 ? 1 : -1))
+            else if (index === 7) geoExport.open()
         }
     }
     Component {
@@ -535,6 +608,10 @@ QSkinWindow {
                 Layout.topMargin: Theme.space.md
                 Image { source: window.icons + "layers.svg"; sourceSize: Qt.size(18, 18) }
                 Heading { level: 4; text: "图层" }
+                QSkinButton {
+                    text: "+ 新建"; size: "sm"; enabled: !mapView.vertexCount
+                    onClicked: { if (drawer.opened) drawer.close(); layerDialog.show(-1) }
+                }
             }
             TreeView {
                 id: tree
@@ -548,9 +625,9 @@ QSkinWindow {
                 pointerNavigationEnabled: false
                 keyNavigationEnabled: false
                 Controls.ScrollBar.vertical: Controls.ScrollBar {}
-                // Caption { anchors.centerIn: parent; visible: mapView.empty; text: "暂无图层" }
 
-                // 模型重建后按几何类型恢复折叠状态，不保存已经失效的行号。
+                // 模型重建后按图层编号恢复折叠状态，不保存已经失效的行号。
+                property int dropLayer: -1
                 property var collapsedLayers: [false, false, false]
                 function restoreGroups() {
                     for (let i = model.rowCount() - 1; i >= 0; --i) {
@@ -581,6 +658,8 @@ QSkinWindow {
                     required property int depth
                     required property bool expanded
                     required property int layerNumber
+                    readonly property int geometry: mapView.layerGeometry(layerNumber)
+                    readonly property bool isTarget: mapView.targets.includes(layerNumber)
                     required property color sourceColor
                     required property var symbolStyle
                     required property int featureId
@@ -590,11 +669,34 @@ QSkinWindow {
                     implicitWidth: tree.width
                     color: featureId && mapView.selectedIds.includes(featureId) ? Theme.color.brandSubtle
                            : hover.hovered ? Theme.color.bgSubtle : Theme.color.bg
+                    Rectangle {
+                        visible: !node.depth && tree.dropLayer === node.layerNumber
+                        anchors.fill: parent; color: "transparent"; border.color: Theme.color.brand; border.width: 2
+                    }
                     HoverHandler { id: hover }
                     MouseArea {
                         anchors.fill: parent
+                        property real pressY: 0
+                        property bool movingLayer: false
+                        onPressed: mouse => { pressY = mouse.y; movingLayer = false }
+                        onPositionChanged: mouse => {
+                            if (node.depth || !(mouse.buttons & Qt.LeftButton) || mapView.vertexCount) return
+                            if (Math.abs(mouse.y - pressY) < 6 && !movingLayer) return
+                            movingLayer = true
+                            const p = node.mapToItem(tree.contentItem, mouse.x, mouse.y)
+                            const cell = tree.cellAtPosition(p, false)
+                            const item = cell.y >= 0 ? tree.itemAtCell(cell) : null
+                            tree.dropLayer = item && item.layerNumber !== node.layerNumber ? item.layerNumber : -1
+                        }
+                        onCanceled: { tree.dropLayer = -1; movingLayer = false }
+                        onReleased: {
+                            const dest = mapView.layerOrder.indexOf(tree.dropLayer)
+                            tree.dropLayer = -1
+                            if (movingLayer && dest >= 0) mapView.moveLayer(node.layerNumber, dest)
+                        }
                         acceptedButtons: node.depth ? Qt.LeftButton : Qt.LeftButton | Qt.RightButton
                         onClicked: mouse => {
+                            if (movingLayer) return
                             if (mouse.button === Qt.RightButton) {
                                 layerMenu.showLayer(node, mouse.x, mouse.y)
                             } else if (!node.depth) {
@@ -607,13 +709,14 @@ QSkinWindow {
                         }
                     }
                     Text {
-                        visible: !node.depth
+                        visible: !node.depth && node.visibilityState >= 0
                         x: 14; anchors.verticalCenter: parent.verticalCenter
                         text: ">"; rotation: node.expanded ? 90 : 0
                         font.bold: true; color: Theme.color.fgSecondary
                     }
                     QSkinCheckBox {
                         id: check
+                        visible: node.visibilityState >= 0
                         x: 35 + node.depth * 16
                         anchors.verticalCenter: parent.verticalCenter
                         Binding on checked { value: node.visibilityState === Qt.Checked; delayed: true }
@@ -624,15 +727,17 @@ QSkinWindow {
                         visible: node.depth > 0
                         anchors.left: check.left; anchors.leftMargin: 20
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 30; height: 20; geometryType: node.layerNumber
+                        width: 30; height: 20; geometryType: node.geometry
                         symbol: node.symbolStyle; sourceColor: node.sourceColor
                     }
                     Text {
                         anchors.left: check.left; anchors.leftMargin: node.depth ? 56 : 21
                         anchors.right: parent.right; anchors.rightMargin: node.depth ? 8 : 54
                         anchors.verticalCenter: parent.verticalCenter
-                        text: node.display; textFormat: Text.PlainText; elide: Text.ElideRight
-                        color: Theme.color.fg; font.family: Theme.font.family; font.pixelSize: Theme.font.sm
+                        text: node.depth ? node.display : ["面", "线", "点"][node.geometry] + "  " + node.display
+                        font.bold: !node.depth && node.isTarget
+                        textFormat: Text.PlainText; elide: Text.ElideRight
+                        color: !node.depth && node.isTarget ? Theme.color.brand : Theme.color.fg; font.family: Theme.font.family; font.pixelSize: Theme.font.sm
                     }
                     QSkinButton {
                         visible: node.depth === 0
@@ -643,6 +748,7 @@ QSkinWindow {
                     }
                 }
             }
+            Caption { Layout.leftMargin: 12; text: "蓝色为绘制目标 · 拖动图层排序" }
             QSkinDivider { visible: mapView.hasSelection && parent.height > 400 }
             QSkinColumn {
                 fill: true; padding: Theme.space.md; gap: Theme.space.sm
@@ -667,6 +773,7 @@ QSkinWindow {
                     column: 1
                     gap: Theme.space.xs
                     labelWidth: 58
+                    QSkinDescriptionsItem { label: "图层"; Body { text: mapView.selection.layerName ?? ""; elide: Text.ElideRight; maximumLineCount: 1; Layout.fillWidth: true } }
                     QSkinDescriptionsItem { label: "编号"; Body { text: mapView.selection.id ?? "" } }
                     QSkinDescriptionsItem { label: "名称"; Body { text: mapView.selection.name ?? ""; elide: Text.ElideRight; maximumLineCount: 1; Layout.fillWidth: true } }
                     QSkinDescriptionsItem { label: "颜色"; Body { text: mapView.selection.color ?? "" } }
@@ -706,16 +813,17 @@ QSkinWindow {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: exchange.exporting
-                ? "选择一个图层。导出全部要素的 WKT、编号、名称和颜色，包含隐藏要素。"
-                : "追加到当前工程。重复编号自动重排，Ctrl+Z 可撤销本次添加。"
+                ? "按几何类型合并导出所有同类图层的 WKT、编号、名称和颜色，包含隐藏要素。"
+                : "按类型追加到蓝色目标图层。重复、非数字或超范围编号会重新分配，Ctrl+Z 可撤销本次添加。"
         }
         Repeater {
-            model: exchange.exporting ? ["点", "线", "面"] : ["CSV", "SHP", "TXT"]
+            model: exchange.exporting ? ["点", "线", "面"] : ["CSV", "SHP", "GeoJSON", "TXT"]
             QSkinButton {
                 required property string modelData
                 Layout.fillWidth: true
-                text: exchange.exporting ? modelData + "图层.csv"
+                text: exchange.exporting ? modelData + "要素.csv"
                     : modelData === "CSV" ? "CSV · X、Y 坐标点或 WKT"
+                    : modelData === "GeoJSON" ? "GeoJSON · 二维点、线、单环面"
                     : modelData === "SHP" ? "SHP · 二维单部件，仅几何" : "TXT · 本程序保存的要素"
                 enabled: !exchange.exporting || mapView.layerTypes.includes(modelData)
                 onClicked: {
@@ -728,7 +836,7 @@ QSkinWindow {
         Caption {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
-            text: "坐标按米处理，不做投影转换。CSV 使用 UTF-8、英文逗号分隔。"
+            text: exchange.exporting ? "坐标单位为米。单层 GeoJSON 请从图层菜单导出。" : "GeoJSON 经纬度按教学公式换算，不作真实投影转换。其他格式使用米制平面坐标。"
         }
         footer: QSkinButton { text: "取消"; onClicked: exchange.close() }
     }
@@ -745,7 +853,7 @@ QSkinWindow {
         property string action
         readonly property bool exiting: action === "关闭"
         title: exiting ? "放弃更改并关闭？" : "替换当前工程？"
-        description: window.pendingEdits ? "未保存的修改将丢失。要保留修改，请取消并保存工程。" : "当前工程将被替换。"
+        description: exiting && photos.dirty ? "摄影测量数据独立于地图，请确认已保存摄影作业和地图修改。" : window.pendingEdits ? "未保存的修改将丢失。要保留修改，请取消并保存工程。" : "当前工程将被替换。"
         panelWidth: Math.min(380, window.width - 24)
         confirmText: exiting ? "放弃并关闭" : "继续"
         onConfirmed: {

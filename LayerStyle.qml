@@ -7,6 +7,7 @@ import GISGraphicSystem
 QSkinDialog {
     id: dialog
     required property var view
+    property int layerId: -1
     property int geometryType: 0
     property color sample: "#2964d9"
     readonly property int defaultSize: [2, 3, 8][geometryType]
@@ -15,10 +16,11 @@ QSkinDialog {
         pattern: pattern.currentIndex, opacity: 100 - transparency.value, fill: fill.value,
         labels: labels.checked, fontSize: fontSlider.value
     })
-    title: ["面", "线", "点"][geometryType] + "图层 · 符号与标注"
+    title: view.layerName(layerId) + " · 符号与标注"
     panelWidth: Math.min(420, view.Window.width - 20)
     function showLayer(index, ink) {
-        geometryType = index
+        layerId = index
+        geometryType = view.layerGeometry(index)
         sample = ink
         load(view.layerStyle(index))
         open()
@@ -95,7 +97,7 @@ QSkinDialog {
         QSkinButton {
             size: "sm"; text: "应用"; variant: "primary"
             onClicked: {
-                if (dialog.view.applyStyle(dialog.geometryType, dialog.settings)) dialog.close()
+                if (dialog.view.applyStyle(dialog.layerId, dialog.settings)) dialog.close()
                 else errorText.text = "请检查颜色与符号参数。"
             }
         }

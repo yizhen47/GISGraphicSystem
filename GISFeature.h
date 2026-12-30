@@ -26,6 +26,7 @@ class GISFeature
     // 编号、名称、颜色统一由文档校验和修改，避免产生重复编号。
     friend class GISDocument;
     int id;
+    int ownerLayer = -1;
     QString name;
     QColor color;
 protected:
@@ -35,6 +36,7 @@ protected:
     QPolygonF vertices;  // 点只存中心，线和面依次存各个顶点
 
 public:
+    QVariantMap properties;
     int featureId() const { return id; }
     const QString &featureName() const { return name; }
     QColor symbolColor() const { return color; }
@@ -54,7 +56,8 @@ public:
     virtual void Draw(QPainter *painter, const GISLayerStyle &style = {}) const = 0;
     virtual bool IsClicked(QPointF screen, const GISLayerStyle &style = {}) const = 0;
     virtual QString type() const = 0;
-    virtual int layer() const = 0;
+    virtual int layer() const = 0; // 几何类型：0 面、1 线、2 点
+    int layerId() const { return ownerLayer < 0 ? layer() : ownerLayer; }
     void Move(GeoCoord delta);
     double length() const;
     static double pathLength(const QPolygonF &points);

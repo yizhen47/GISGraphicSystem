@@ -26,6 +26,7 @@ QSkinDialog {
     function resetInputs() {
         search.text = ""
         stateFilter.currentIndex = 0
+        selectionMode.currentIndex = 0
         metric.currentIndex = 0
         low.text = ""
         high.text = ""
@@ -47,7 +48,7 @@ QSkinDialog {
     }
     function showRows(layer = -1) {
         resetInputs()
-        title = layer === -2 ? "选中要素 · 属性表" : layer < 0 ? "要素属性表" : ["面", "线", "点"][layer] + "图层 · 属性表"
+        title = layer === -2 ? "选中要素 · 属性表" : layer < 0 ? "要素属性表" : mapView.layerName(layer) + " · 属性表"
         hitLocation = ""
         showIndex(mapView.filterTable(layer))
     }
@@ -86,7 +87,7 @@ QSkinDialog {
         columnSpacing: 8; rowSpacing: 6
         QSkinInput {
             id: search; objectName: "attributeSearch"; Layout.fillWidth: true; Layout.minimumWidth: 80
-            placeholderText: "搜索名称或编号"; onTextChanged: tableDialog.refine()
+            placeholderText: "搜索编号、名称、图层或属性"; onTextChanged: tableDialog.refine()
             Keys.onDownPressed: grid.focusRow(0)
         }
         QSkinSelect {
@@ -113,8 +114,8 @@ QSkinDialog {
         Layout.fillWidth: true
         implicitHeight: Math.min(Math.max(90, Math.min(360, mapView.Window.height - (tableDialog.narrow ? 380 : 325))), 36 * (Math.max(2, tableDialog.sourceCount) + 1))
         clip: true
-        readonly property var labels: ["编号", "名称", "类型", "颜色", "顶点数", "长度/周长 (m)", "面积 (m²)", "状态"]
-        readonly property var widths: [80, 126, 68, 100, 84, 148, 116, Math.max(84, width - 722)]
+        readonly property var labels: ["编号", "名称", "类型", "颜色", "顶点数", "长度/周长 (m)", "面积 (m²)", "状态", "图层", "自定义属性"]
+        readonly property var widths: [80, 126, 68, 100, 84, 148, 116, 84, 150, 320]
         onWidthChanged: table.forceLayout()
         ItemSelectionModel { id: current; model: mapView.attributeModel }
         function focusRow(row) {
@@ -197,21 +198,33 @@ QSkinDialog {
             delegate: attributeCell
         }
     }
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
+        columns: tableDialog.narrow ? 2 : 3
         Caption {
+            Layout.columnSpan: tableDialog.narrow ? 2 : 1
             Layout.fillWidth: true; wrapMode: Text.Wrap
             text: tableDialog.invalid ? "筛选范围无效" : (tableDialog.hitLocation ? tableDialog.hitLocation + "    " : "")
                 + table.rows + " / " + tableDialog.sourceCount + " 条  ·  点击列名排序"
         }
+        QSkinSelect {
+            id: selectionMode; objectName: "attributeSelectionMode"
+            Layout.preferredWidth: 178; Layout.fillWidth: tableDialog.narrow
+            model: ["新建选择", "添加到当前选择", "从当前选择中移除", "从当前选择中筛选"]
+            currentIndex: 0
+        }
         QSkinButton {
-            text: "定位全部结果"; size: "sm"; enabled: !tableDialog.invalid && table.rows > 0
-            onClicked: { tableDialog.close(); tableDialog.mapView.selectResults() }
+            text: selectionMode.currentIndex === 0 ? "定位全部结果" : "应用选择"
+            size: "sm"
+            enabled: !tableDialog.invalid && (table.rows > 0 || selectionMode.currentIndex === 3)
+                     && (selectionMode.currentIndex < 2 || tableDialog.mapView.hasSelection)
+            onClicked: { tableDialog.close(); tableDialog.mapView.selectResults(selectionMode.currentIndex) }
         }
     }
     Caption {
         visible: !tableDialog.hitLocation && stateFilter.currentIndex !== 1
-        Layout.fillWidth: true; wrapMode: Text.Wrap; text: "定位或选中时会显示相应的隐藏要素。"
+        Layout.fillWidth: true; wrapMode: Text.Wrap; text: selectionMode.currentIndex < 2
+                ? "定位或选中时会显示相应的隐藏要素。" : "批量移除或筛选不会改变要素的显隐状态。"
     }
     footer: RowLayout {
         spacing: 6

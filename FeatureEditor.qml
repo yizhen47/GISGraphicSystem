@@ -73,6 +73,10 @@ QSkinDialog {
         QSkinLabel { text: "纬度" }
         QSkinInput { id: latField; Layout.fillWidth: true; onAccepted: editor.submit() }
     }
+    Caption {
+        Layout.fillWidth: true; visible: !!text; wrapMode: Text.WrapAnywhere
+        text: view.selection.fields ?? ""; maximumLineCount: 4; elide: Text.ElideRight
+    }
     Caption { Layout.fillWidth: true; text: "经纬度按指导书示例换算，线和面取首顶点。" }
     Caption { id: warning; visible: text.length > 0; tone: "danger" }
     footer: [

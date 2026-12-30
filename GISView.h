@@ -85,6 +85,19 @@ public:
     Q_INVOKABLE void nextExtent() { navigation.redo(); }
     Q_INVOKABLE void pan(QPointF delta, bool continuing = false);
     Q_INVOKABLE void zoomAt(double factor, QPointF anchor, bool wheel = false);
+    Q_INVOKABLE void zoomBox(QPointF start, QPointF end, bool out);
+    Q_PROPERTY(QList<int> layerOrder READ layerOrder NOTIFY layersChanged)
+    Q_PROPERTY(QList<int> targets READ targets NOTIFY layersChanged)
+    QList<int> layerOrder() const { return document.layerOrder(); }
+    QList<int> targets() const { return {document.targetLayer(0),document.targetLayer(1),document.targetLayer(2)}; }
+    Q_INVOKABLE QString layerName(int id) const { return id >= 0 && id < document.layerCount() ? document.layerName(id) : QString(); }
+    Q_INVOKABLE int layerGeometry(int id) const { return id >= 0 && id < document.layerCount() ? document.geometry(id) : -1; }
+    Q_INVOKABLE QString saveLayer(int id, QString name, int geometry);
+    Q_INVOKABLE void moveLayer(int id, int toIndex);
+    Q_INVOKABLE void targetLayer(int id);
+    Q_INVOKABLE QString editField(QString key, int type, QString text);
+    Q_INVOKABLE QStringList fieldNames() const;
+    Q_INVOKABLE void exportGeoJson(int id);
     Q_INVOKABLE void zoomLayer(int layer);
     Q_INVOKABLE void zoomSelected();
     Q_INVOKABLE QVariantMap layerStyle(int layer) const;
@@ -92,7 +105,7 @@ public:
     Q_INVOKABLE QModelIndex filterTable(int layer);
     Q_INVOKABLE void filterRows(QString search, int visibility, int column, QString minimum, QString maximum);
     Q_INVOKABLE void sortRows(int column, bool descending);
-    Q_INVOKABLE void selectResults();
+    Q_INVOKABLE void selectResults(int mode = 0);
     Q_INVOKABLE bool identify(QPointF screen);
     Q_INVOKABLE void fullExtent();
     void paint(QPainter *painter) override;

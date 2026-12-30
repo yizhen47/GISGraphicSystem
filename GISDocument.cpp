@@ -1,5 +1,8 @@
 #include "GISDocument.h"
 #include <algorithm>
+#include <climits>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 GISDocument::GISDocument()
 {
@@ -13,7 +16,7 @@ int GISDocument::rowCount(const QModelIndex &parent) const
 
 int GISDocument::columnCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : 8;
+    return parent.isValid() ? 0 : 10;
 }
 
 QVariant GISDocument::data(const QModelIndex &index, int role) const
@@ -29,6 +32,8 @@ QVariant GISDocument::data(const QModelIndex &index, int role) const
     case 5: return f->type() == "点" ? "—" : QString::number(f->length(), 'f', 2);
     case 6: return f->type() == "面" ? QString::number(GISPolygon::area(f->vertices), 'f', 2) : "—";
     case 7: return f->visible ? "显示" : "隐藏";
+    case 8: return layerName(f->layerId());
+    case 9: return f->properties.isEmpty() ? QString() : QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(f->properties)).toJson(QJsonDocument::Compact));
     default: return {};
     }
 }
@@ -60,7 +65,7 @@ void GISDocument::setVisibility(int first, int last, bool visible)
 class GISDocument::Command : public QUndoCommand
 {
 public:
-    enum Kind { Add, Remove, Modify, Import, Style };
+    enum Kind { Add, Remove, Modify, Import, Style, CreateLayer, RenameLayer, MoveLayer };
     Command(GISDocument &doc, Kind kind, int row, int next, std::unique_ptr<GISFeature> item = {})
         : doc(doc), kind(kind), row(row), next(next), item(std::move(item)) {}
     void undo() override { apply(false); }
@@ -73,14 +78,53 @@ public:
     std::unique_ptr<GISFeature> item;
     FeatureList batch;
     QSet<int> importedIds;
-    GISLayerStyle symbol;
+    Layer layer;
+    int position = -1;
+    int target = -1;
+
+    bool isLayerCommand() const {
+        return kind == CreateLayer || kind == RenameLayer || kind == MoveLayer;
+    }
 
 private:
     void apply(bool forward)
     {
         if (kind == Style) {
-            std::swap(doc.styles[row], symbol);
+            std::swap(doc.layers.byId[row].style, layer.style);
             emit doc.styleChanged(row);
+            return;
+        }
+        if (isLayerCommand()) {
+            auto &layers = doc.layers;
+            const int id = row;
+            doc.beginResetModel();
+            bool changedTarget = false;
+            if (kind == CreateLayer) {
+                if (forward) {
+                    layers.byId.append(layer);
+                    layers.order.insert(position, id);
+                } else {
+                    layers.order.removeAt(position);
+                    layers.byId.removeLast();
+                }
+                int &current = layers.targets[layer.geometry];
+                // 手动切换目标不进历史，撤销时只替换即将移除的目标。
+                if (forward || current == id) {
+                    changedTarget = current != target;
+                    std::swap(current, target);
+                } else {
+                    target = current;
+                }
+            } else if (kind == RenameLayer) {
+                layers.byId[id].name.swap(layer.name);
+            } else {
+                int from = int(layers.order.indexOf(id));
+                layers.order.move(from, position);
+                position = from;
+                doc.sortFeatures();
+            }
+            doc.endResetModel();
+            if (changedTarget) emit doc.targetsChanged();
             return;
         }
         auto &items = doc.features;
@@ -107,7 +151,8 @@ private:
             std::swap(f.name, item->name);
             std::swap(f.color, item->color);
             f.vertices.swap(item->vertices);
-            emit doc.dataChanged(doc.index(row, 0), doc.index(row, 6));
+            f.properties.swap(item->properties);
+            emit doc.dataChanged(doc.index(row, 0), doc.index(row, 9));
         } else if ((kind == Add) == forward) {
             doc.beginInsertRows({}, row, row);
             items.insert(items.begin() + row, std::move(item));
@@ -122,11 +167,66 @@ private:
     }
 };
 
+void GISDocument::setTargetLayer(int id)
+{
+    const int type = geometry(id);
+    if (type < 0 || layers.targets[type] == id) return;
+    layers.targets[type] = id;
+    history.resetClean();
+    emit targetsChanged();
+}
+
+QString GISDocument::checkLayerName(const QString &name, int exceptId) const
+{
+    if (name.isEmpty()) return "请输入图层名称。";
+    for (int id = 0; id < layerCount(); ++id)
+        if (id != exceptId && layerName(id) == name) return "图层名称已被使用。";
+    return {};
+}
+
+QString GISDocument::createLayer(QString name, int type)
+{
+    if (type < 0 || type > 2) return "无效的几何类型。";
+    name = name.trimmed();
+    const auto error = checkLayerName(name, -1);
+    if (!error.isEmpty()) return error;
+    const int id = layerCount();
+    auto *command = new Command(*this, Command::CreateLayer, id, nextId);
+    command->layer = {name, type, {}};
+    command->target = id;
+    int pos = layerCount();
+    while (pos > 0 && geometry(layers.order[pos - 1]) != type) --pos;
+    command->position = pos;
+    history.push(command);
+    return {};
+}
+
+QString GISDocument::renameLayer(int id, QString name)
+{
+    if (geometry(id) < 0) return "无效的图层编号。";
+    name = name.trimmed();
+    if (name == layerName(id)) return {};
+    const auto error = checkLayerName(name, id);
+    if (!error.isEmpty()) return error;
+    auto *command = new Command(*this, Command::RenameLayer, id, nextId);
+    command->layer.name = name;
+    history.push(command);
+    return {};
+}
+
+void GISDocument::moveLayer(int id, int toIndex)
+{
+    if (geometry(id) < 0 || toIndex < 0 || toIndex >= layerCount() || layers.order[toIndex] == id) return;
+    auto *command = new Command(*this, Command::MoveLayer, id, nextId);
+    command->position = toIndex;
+    history.push(command);
+}
+
 void GISDocument::changeStyle(int layer, const GISLayerStyle &style)
 {
-    if (styles[layer].values() == style.values()) return;
+    if (geometry(layer) < 0 || this->style(layer).values() == style.values()) return;
     auto *command = new Command(*this, Command::Style, layer, nextId);
-    command->symbol = style;
+    command->layer.style = style;
     history.push(command);
 }
 
@@ -134,36 +234,53 @@ void GISDocument::reset(bool example)
 {
     FeatureList initial;
     if (example) {
-        // 指导书第 4 步的初始数据，普通工程不预置任何图层。
+        // 指导书第 4 步的初始数据，普通工程不预置要素。
         initial.push_back(std::make_unique<GISPolygon>(3, "地块", Qt::blue,
                            QPolygonF{{25, 5}, {30, 10}, {25, 15}, {20, 10}}));
         initial.push_back(std::make_unique<GISLine>(2, "道路", Qt::green,
                            QPolygonF{{10, 5}, {15, 10}, {20, 5}}));
         initial.push_back(std::make_unique<GISPoint>(1, "测量点", Qt::red, QPolygonF{{5, 5}}));
     }
-    replace(std::move(initial));
+    replace(std::move(initial), {});
+}
+
+QList<int> GISDocument::layerRanks() const
+{
+    QList<int> rank(layerCount());
+    for (int i = 0; i < layerCount(); ++i) rank[layers.order[i]] = i;
+    return rank;
 }
 
 void GISDocument::sortFeatures()
 {
-    // 先画面，再画线和点，保证面内的小要素可以点选。相同类型保留原有顺序。
-    std::stable_sort(features.begin(), features.end(), [](const auto &a, const auto &b) {
-        return a->layer() < b->layer();
+    const auto rank = layerRanks();
+    std::stable_sort(features.begin(), features.end(), [&](const auto &a, const auto &b) {
+        return rank[a->layerId()] < rank[b->layerId()];
     });
 }
 
 bool GISDocument::insert(const QString &kind, const QPolygonF &points, QColor color)
 {
-    if (nextId == 2147483647) return false;
-    QString name = kind + QString::number(nextId);
+    int id = nextId;
+    // 已导入最大合法编号时从空缺中取号，不让后续绘图失效。
+    if (id == INT_MAX) {
+        QSet<int> used;
+        for (const auto &f : features) used.insert(f->featureId());
+        id = 1;
+        while (id < INT_MAX && used.contains(id)) ++id;
+        if (id == INT_MAX) return false;
+    }
+    QString name = kind + QString::number(id);
     std::unique_ptr<GISFeature> item;
-    if (kind == "点") item = std::make_unique<GISPoint>(nextId, name, color, points);
-    else if (kind == "线") item = std::make_unique<GISLine>(nextId, name, color, points);
-    else if (kind == "面") item = std::make_unique<GISPolygon>(nextId, name, color, points);
+    if (kind == "点") item = std::make_unique<GISPoint>(id, name, color, points);
+    else if (kind == "线") item = std::make_unique<GISLine>(id, name, color, points);
+    else if (kind == "面") item = std::make_unique<GISPolygon>(id, name, color, points);
     else return false;
-    auto pos = std::upper_bound(features.begin(), features.end(), item->layer(),
-                                [](int layer, const auto &f) { return layer < f->layer(); });
-    history.push(new Command(*this, Command::Add, int(pos - features.begin()), nextId + 1, std::move(item)));
+    item->ownerLayer = targetLayer(item->layer());
+    const auto rank = layerRanks();
+    auto pos = std::upper_bound(features.begin(), features.end(), rank[item->layerId()],
+                                [&](int value, const auto &f) { return value < rank[f->layerId()]; });
+    history.push(new Command(*this, Command::Add, int(pos - features.begin()), std::max(nextId, id + 1), std::move(item)));
     return true;
 }
 
@@ -175,6 +292,23 @@ void GISDocument::remove(const Selection &selection)
         if (selection.contains(features[row].get()))
             history.push(new Command(*this, Command::Remove, row, nextId));
     if (selection.size() > 1) history.endMacro();
+}
+
+void GISDocument::setField(const Selection &selection, const QString &key, const QVariant &value)
+{
+    bool started = false;
+    for (int row = 0; row < rowCount(); ++row) {
+        const auto &f = features[row];
+        if (!selection.contains(f.get())) continue;
+        const auto old = f->properties.value(key);
+        if (old.metaType() == value.metaType() && old == value && (value.isValid() || !f->properties.contains(key))) continue;
+        auto after = f->clone();
+        if (value.isValid()) after->properties.insert(key, value);
+        else after->properties.remove(key);
+        if (!started) { history.beginMacro("修改自定义属性"); started = true; }
+        history.push(new Command(*this, Command::Modify, row, nextId, std::move(after)));
+    }
+    if (started) history.endMacro();
 }
 
 void GISDocument::commitDrag(DragItems &drag)
@@ -235,7 +369,7 @@ GISDocument::Selection GISDocument::replay(bool redo, bool &refit)
     // Qt 的宏命令本身不是 Command。重放完毕后再按子命令取回可见要素。
     for (int i = 0; i < qMax(1, step->childCount()); ++i) {
         const auto *command = static_cast<const Command *>(step->childCount() ? step->child(i) : step);
-        if (command->kind == Command::Style) continue;
+        if (command->kind == Command::Style || command->isLayerCommand()) continue;
         if (command->kind == Command::Import) { refit = true; continue; }
         if (command->kind == (redo ? Command::Remove : Command::Add)) continue;
         auto *f = features[command->row].get();
