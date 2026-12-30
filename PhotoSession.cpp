@@ -8,7 +8,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QTextStream>
-
 static QString sampleDir() { return QCoreApplication::applicationDirPath()+"/Taibai/"; }
 
 bool PhotoSession::desktop() const
@@ -267,7 +266,6 @@ void PhotoSession::process(QString action)
 {
 #ifdef Q_OS_WIN
     if (working || left->busy() || right->busy() || left->path().isEmpty() || right->path().isEmpty()) return;
-    QString script = "photo_align.py";
     QStringList args{action,left->path(),right->path()};
     if (action == "warp" && fit.valid) {
         auto file = QFileDialog::getSaveFileName(nullptr,"平面纠正至 B 网格","rectified.tif","GeoTIFF (*.tif)");
@@ -281,14 +279,13 @@ void PhotoSession::process(QString action)
     } else if (action == "stereo" && !points.isEmpty()) {
         const auto xml = QFileDialog::getOpenFileName(nullptr,"两张原始航片的空三成果",{},"BlocksExchange (*.xml)");
         if (xml.isEmpty()) return;
-        script = "photo_stereo.py";
         QFile file(scratch.filePath("points.json"));
         const auto bytes = QJsonDocument::fromVariant(points).toJson();
         if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size()) { emit notice(file.errorString());return; }
-        args = {xml,left->path(),right->path(),file.fileName()};
+        args = {action,xml,left->path(),right->path(),file.fileName()};
     } else if (action != "match") return;
     working = true; emit busyChanged();
-    photoJob(this,script,args,[this,action](auto data,QString error){
+    photoJob(this, args, [this,action](QByteArray data,QString error){
         working = false; emit busyChanged();
         if (!error.isEmpty()) { emit notice(error); return; }
         if (action == "warp") { emit notice("平面纠正已写入 GeoTIFF"); return; }

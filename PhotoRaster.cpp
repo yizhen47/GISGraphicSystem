@@ -11,30 +11,26 @@
 #include <QPointer>
 #ifdef Q_OS_WIN
 #include <QProcess>
-#include <QStandardPaths>
 
-void photoJob(QObject *owner, const QString &script, QStringList args,
+void photoJob(QObject *owner, const QStringList &args,
               std::function<void(QByteArray, QString)> done)
 {
     auto *job = new QProcess(owner);
-    const auto python = QStandardPaths::findExecutable("python.exe");
-    const auto helper = QCoreApplication::applicationDirPath() + '/' + script;
-    auto end = [job, done](int code) {
+    const auto helper = QCoreApplication::applicationDirPath() + "/photo/GISPhoto.exe";
+    auto end = [job, done](int code, QProcess::ExitStatus status) {
         job->deleteLater();
         QString error;
-        if (code) {
+        if (code || status != QProcess::NormalExit) {
             error = QString::fromUtf8(job->readAllStandardError()).trimmed().section('\n', -1);
-            if (error.isEmpty()) error = "影像处理失败，请检查 Python 和栅格依赖";
+            if (error.isEmpty()) error = "影像处理失败，请检查 photo/GISPhoto.exe 和 GDAL、OpenCV 运行库";
         }
         done(job->readAllStandardOutput(), error);
     };
     QObject::connect(job, &QProcess::finished, owner, end);
     QObject::connect(job, &QProcess::errorOccurred, owner, [end](auto e) {
-        if (e == QProcess::FailedToStart) end(-1);
+        if (e == QProcess::FailedToStart) end(-1, QProcess::CrashExit);
     });
-    args.prepend(helper);
-    args.prepend("-Xutf8");
-    job->start(python, args);
+    job->start(helper, args);
 }
 #endif
 
@@ -60,7 +56,7 @@ void PhotoRaster::open(QString file)
     loading = true;
     emit busyChanged();
     const auto png = cache.filePath("overview.png");
-    photoJob(this, "photo_raster.py", {"info",file,png}, [this,file,png](auto data, QString error){
+    photoJob(this, {"info",file,png}, [this,file,png](auto data, QString error){
         loading = false;
         emit busyChanged();
         const auto info = QJsonDocument::fromJson(data).object().toVariantMap();
@@ -156,7 +152,7 @@ void PhotoRaster::detail()
     const auto png = cache.filePath("tile.png");
     QStringList args{"tile",source,png};
     for (int i : {box.x(),box.y(),box.width(),box.height(),output.width(),output.height()}) args << QString::number(i);
-    photoJob(this,"photo_raster.py",args,[this,box,png,path=source](auto,QString error){
+    photoJob(this,args,[this,box,png,path=source](auto,QString error){
         fetching = false;
         if (source == path && !loading) {
             if (!error.isEmpty()) { emit failed(error); return; }

@@ -8,6 +8,7 @@
 #include <QUrl>
 
 #ifdef Q_OS_WIN
+void openPhotoScene(QObject *owner, const QStringList &args, std::function<void(QByteArray, QString)> done);
 namespace {
 const QString filter = "摄影作业 (*.photo.json)";
 const QString format = "GISGraphicSystem.Photo/1";
@@ -94,7 +95,7 @@ void PhotoSession::openScene()
 #ifdef Q_OS_WIN
     if (!right || right->crs() != "EPSG:32648") return;
     const QPointF p = right->world(right->center());
-    photoJob(this,"photo_scene.py",{QString::number(p.x(),'f',3),QString::number(p.y(),'f',3)},
+    openPhotoScene(this,{QString::number(p.x(),'f',3),QString::number(p.y(),'f',3)},
              [this](QByteArray,QString error) { if (!error.isEmpty()) emit notice(error); });
 #endif
 }

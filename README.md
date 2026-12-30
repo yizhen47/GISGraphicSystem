@@ -6,7 +6,7 @@ GISGraphicSystem 是一款基于 C++17 与 Qt Quick 的开源矢量地图编辑�
 
 ## 从源码构建
 
-需要 CMake 3.21 以上、支持 C++17 的编译器和 Qt 6.8 以上版本，包含 Quick、QuickControls2、Widgets、Svg。界面组件和图标已随源码提供。基础地图功能无需 Python、ArcGIS 或 QGIS。
+需要 CMake 3.21 以上、支持 C++17 的编译器和 Qt 6.8 以上版本，包含 Quick、QuickControls2、Widgets、Svg。界面组件和图标已随源码提供。Windows 版还使用 Qt Network。地图与摄影测量均无需 Python 解释器。
 
 Windows 下使用配套的 Qt 6.10.3 MinGW 64 位环境，将 Qt、MinGW 和 CMake 的 `bin` 目录加入当前终端的 PATH。以下 PowerShell 命令用 `qmake` 查找当前 Qt 安装目录。
 
@@ -19,7 +19,21 @@ cmake --build build --parallel 4
 ./build/GISGraphicSystem.exe
 ```
 
-也可以在 Qt Creator 中打开 `CMakeLists.txt` 并选择桌面 Qt 套件。若使用多配置生成器，请将四个 `photo_*.py` 脚本复制到实际可执行文件旁再使用摄影测量功能。
+也可以在 Qt Creator 中打开 `CMakeLists.txt` 并选择桌面 Qt 套件。
+
+### Windows 摄影测量处理程序
+
+`native/` 是独立的 C++17 CMake 工程。Qt 主程序通过 `QProcess` 启动同目录下的 `photo/GISPhoto.exe`。该进程负责影像预览和分块、同名点匹配、纠正和前方交会。独立进程使 MinGW 构建的 Qt 界面能配合 MSVC 构建的 GDAL 与 OpenCV，两个进程之间仅交换文件路径、参数和 JSON。
+
+需要 GDAL 3.7 及以上版本，支持 MEM、PNG、GTiff、JPEG 驱动，以及 OpenCV 4.5 及以上的 4.x 版本，包含 core、imgproc、features2d、calib3d。已用 GDAL 3.12.2、OpenCV 4.13 和 Visual Studio 2022 x64 构建。下面假设 `GDAL_ROOT` 指向带有 include、lib 的开发目录，`OpenCV_DIR` 指向含 `OpenCVConfig.cmake` 的目录。
+
+```powershell
+cmake -S native -B build-photo -G "Visual Studio 17 2022" -A x64 "-DGDAL_INCLUDE_DIR=$env:GDAL_ROOT/include" "-DGDAL_LIBRARY=$env:GDAL_ROOT/lib/gdal.lib" "-DOpenCV_DIR=$env:OpenCV_DIR"
+cmake --build build-photo --config Release --parallel 4
+cmake --install build-photo --config Release --prefix build
+```
+
+`--prefix` 需指向 `GISGraphicSystem.exe` 所在目录。安装命令只复制处理程序。部署时把 GDAL、OpenCV 及依赖的动态库和许可文件放进 `photo/`，包括对应的 BLAS、LAPACK 运行库。将 PROJ 数据库放在 `photo/proj.db`，GDAL 数据目录放在 `photo/gdal-data/`。仅构建 Qt 主程序时，基础地图、普通图片及手工点对仍可使用。
 
 ## 第一次绘图
 
@@ -42,7 +56,7 @@ cmake --build build --parallel 4
 
 ## 摄影测量
 
-从顶部“摄影测量”或“文件 → 摄影测量”进入工作页，左上角返回地图。两页共享 QSkin 与 Arco 主题，切页保留原地图。Windows 上用本机 Python 3.14 的 rasterio、numpy、opencv-python、Pillow 和 scipy 处理影像。CMake 配置时将四个 `photo_*.py` 复制到可执行文件旁。Python 需在 PATH 内可用。自动匹配、前方交会、GeoTIFF 和纠正导出限 Windows 版，其他端使用 Qt 可解码的普通图片和手工点对。
+从顶部“摄影测量”或“文件 → 摄影测量”进入工作页，左上角返回地图。两页共享 QSkin 与 Arco 主题，切页保留原地图。自动匹配、前方交会、GeoTIFF 和纠正导出限 Windows 版，其他端使用 Qt 可解码的普通图片和手工点对。
 
 1. A 打开倾斜照片，B 打开正射图。影像按文件原始行列显示，不按 EXIF 旋转。点击居中、拖动平移、滚轮缩放，点击百分比回到 1:1。未配准时 LINK 按两图相对位置同步，不表示同一地物。关闭 LINK 可以分别找点。
 2. 选择“控制点”，按顺序点击两幅图上的同一处地面特征。至少四对分散控制点才能确定平面单应变换。用额外的“检查点”核验，不参与拟合。自动匹配提供候选点，须剔除错配并另采检查点。坐标以像素左上外角为原点，第一个像素中心为 (0.5, 0.5)。
@@ -59,7 +73,7 @@ Windows 在 B 窗打开带米制坐标的 DOM，点“叠加图稿”，选择�
 
 Windows 摄影页按 Ctrl+S 保存 `.photo.json` 摄影作业，包含原图稿快照、点对、采集地物、草稿和视图位置。影像使用本机绝对路径，须保留原文件。用“文件 → 打开摄影作业”恢复。地图 `.gis` 独立保存。
 
-实景三维为可选功能，仓库不含模型缓存和 Three.js。将环境变量 `GIS_SCENE_ROOT` 指向包含 `model_cache/manifest.json`、GLB 瓦片及 `static/vendor` 下 Three.js 模块的工作台根目录，默认使用脚本所在目录。模块清单见 `photo_scene.py`。
+实景三维为可选功能，仓库不含模型缓存和 Three.js。将环境变量 `GIS_SCENE_ROOT` 指向包含 `model_cache/manifest.json`、GLB 瓦片及 `static/vendor` 下 Three.js 模块的工作台根目录，也可将该目录的完整路径写入本机 `photo/scene-root.txt` 第一行（UTF-8）。优先使用环境变量，两者均未设置时使用应用所在目录。模块清单见 `PhotoScene.cpp`，浏览器页面见 `PhotoScene.html`。
 
 “视图 → 实景三维”以 B 图中心为目标，在浏览器打开本机太白 GLB 缓存的只读视图。只适用于本机工作台模型覆盖的 EPSG:32648 范围，红点为网格表面位置，不代表地面高程。浏览器内可旋转、平移、缩放，打开后不跟随二维移动。
 
@@ -148,7 +162,7 @@ id,name,color,wkt
 
 ## 开源许可
 
-本项目原创的 C++、QML、Python、构建脚本和文档按 **GNU 通用公共许可证第 3 版或任何后续版本**（`GPL-3.0-or-later`）授权。你可以依照该许可证使用、修改和再分发这些内容。项目按现状提供，不附带任何担保。完整条款见 [LICENSE](LICENSE)。
+本项目原创的 C++、QML、浏览器页面、构建脚本和文档按 **GNU 通用公共许可证第 3 版或任何后续版本**（`GPL-3.0-or-later`）授权。你可以依照该许可证使用、修改和再分发这些内容。项目按现状提供，不附带任何担保。完整条款见 [LICENSE](LICENSE)。
 
 分发程序时请保留适用的版权和许可声明，按 GPL 要求提供与所分发版本对应的完整源码，包括构建所需的脚本。
 
@@ -163,3 +177,6 @@ id,name,color,wkt
 | Lucide 0.468.0 | 其余工具栏 SVG 图标 | [ISC 及原版权声明](vendor/Lucide/LICENSE) |
 | Noto Sans SC | Web 版中文字体 | [SIL Open Font License 1.1](OFL.txt) |
 | Qt 6 | 应用框架与运行库 | 按使用的模块及发行版本适用相应的 [Qt 许可](https://doc.qt.io/qt-6/licensing.html) |
+| GDAL / PROJ | 原生影像读写、参考坐标系 | [GDAL](https://gdal.org/en/stable/license.html) · [PROJ](https://proj.org/en/stable/about.html#license) |
+| OpenCV 4.5+ | 特征匹配、重采样和相机投影 | [Apache-2.0](https://opencv.org/license/) |
+| Three.js | 可选的本地三维模型浏览 | [MIT](https://github.com/mrdoob/three.js/blob/dev/LICENSE) |

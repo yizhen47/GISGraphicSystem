@@ -1,0 +1,54 @@
+<!doctype html><meta charset="utf-8"><title>实景三维</title>
+<link rel="icon" href="data:,">
+<style>
+body{margin:0;background:#20303e;color:white;font:15px system-ui}
+canvas{display:block}output{position:fixed;top:12px;left:12px;background:#102030dc;padding:10px;border-radius:6px;pointer-events:none}
+</style>
+<output>正在加载本地模型…</output>
+<script type="importmap">{"imports":{"three":"/vendor/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from '/vendor/examples/jsm/controls/OrbitControls.js';
+import {GLTFLoader} from '/vendor/examples/jsm/loaders/GLTFLoader.js';
+const [east,north,x,z,top,urls] = __DATA__;
+const info = document.querySelector('output');
+try {
+    const scene = new THREE.Scene();
+    const loader = new GLTFLoader();
+    const models = await Promise.all(urls.map(url => loader.loadAsync(url)));
+    for (const model of models) scene.add(model.scene);
+    scene.updateMatrixWorld(true);
+    const ray = new THREE.Raycaster(new THREE.Vector3(x,top+1,z), new THREE.Vector3(0,-1,0));
+    const hit = ray.intersectObjects(scene.children,true)[0];
+    if (!hit) throw Error('该坐标未命中模型表面');
+    const renderer = new THREE.WebGLRenderer({antialias:true});
+    renderer.setClearColor(0x20303e);
+    document.body.append(renderer.domElement);
+    scene.add(new THREE.HemisphereLight(0xffffff,0xcccccc,2.5));
+    const marker = new THREE.Mesh(new THREE.SphereGeometry(0.35),
+        new THREE.MeshBasicMaterial({color:0xff3924,depthTest:false}));
+    marker.position.copy(hit.point);
+    marker.renderOrder = 1;
+    scene.add(marker);
+    const camera = new THREE.PerspectiveCamera(45,1,0.1,1500);
+    camera.position.copy(hit.point).add(new THREE.Vector3(0,30,20));
+    const controls = new OrbitControls(camera,renderer.domElement);
+    controls.target.copy(hit.point);
+    controls.update();
+    const draw = () => renderer.render(scene,camera);
+    function resize() {
+        renderer.setSize(innerWidth,innerHeight);
+        camera.aspect = innerWidth/innerHeight;
+        camera.updateProjectionMatrix();
+        draw();
+    }
+    controls.addEventListener('change',draw);
+    window.addEventListener('resize',resize);
+    resize();
+    info.textContent = `EPSG:32648   E ${east}   N ${north}　左键旋转 · 右键平移 · 滚轮缩放`;
+} catch (error) {
+    info.textContent = error.message;
+} finally {
+    fetch('/done');
+}
+</script>

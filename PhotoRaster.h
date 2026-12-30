@@ -10,7 +10,7 @@
 #include <functional>
 
 #ifdef Q_OS_WIN
-void photoJob(QObject *owner, const QString &script, QStringList args,
+void photoJob(QObject *owner, const QStringList &args,
               std::function<void(QByteArray, QString)> done);
 #endif
 
