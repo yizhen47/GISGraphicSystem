@@ -1,0 +1,6 @@
+# 本机 Qt Creator 和 CMake 配置
+/CMakeUserPresets.json
+/CMakeLists.txt.user*
+/.qtcreator/
+/build/
+/build-*/
